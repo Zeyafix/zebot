@@ -107,7 +107,7 @@ impl fmt::Display for ConfigError {
                 }
                 write!(
                     f,
-                    "copy .env.example to .env and fill in the required values (see docs/quick-start.md)"
+                    "copy .env.example to .env and fill in the required values (see README.md)"
                 )
             }
         }

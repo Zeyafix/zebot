@@ -1,0 +1,30 @@
+name: Feature / Improvement
+description: Propose a new capability, behavior change, or structural improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal & Outcome
+      description: What becomes possible for hosts, Discord members, AI agents, or developers?
+    validations:
+      required: true
+  - type: textarea
+    id: invariants
+    attributes:
+      label: Product Invariants & Architecture
+      description: Cover reversibility, identical human/agent operation, single source of truth, temp/ storage for temporary files, and any security or compatibility constraints.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Expected Project Impact
+      description: Expected changes in Discord commands, local HTTP API, playback/voice behavior, launcher, dependencies, or code quality snapshots.
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Concrete verifiable outcomes and tests required to close this issue.
+    validations:
+      required: true
