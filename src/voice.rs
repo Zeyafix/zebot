@@ -1456,6 +1456,48 @@ mod tests {
     }
 
     #[cfg(windows)]
+    struct TempVoiceTestDir {
+        path: std::path::PathBuf,
+    }
+
+    #[cfg(windows)]
+    impl TempVoiceTestDir {
+        fn create(label: &str) -> Self {
+            let path = std::path::PathBuf::from("temp")
+                .join(format!("zebot-voice-{label}-{}", std::process::id()));
+            std::fs::create_dir_all(&path).expect("create temp voice test directory");
+            Self { path }
+        }
+
+        fn compile_helper(&self, name: &str, source: &str) -> String {
+            let src_path = self.path.join(format!("{name}.rs"));
+            let exe_path = self.path.join(format!("{name}.exe"));
+            std::fs::write(&src_path, source).expect("write voice test helper source");
+
+            let output = StdCommand::new("rustc")
+                .arg("--edition=2024")
+                .arg(&src_path)
+                .arg("-o")
+                .arg(&exe_path)
+                .output()
+                .expect("compile voice test helper with rustc");
+            assert!(
+                output.status.success(),
+                "rustc failed for {name}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            exe_path.to_string_lossy().into_owned()
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for TempVoiceTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[cfg(windows)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn attached_pipeline_streams_upstream_stdout_bytes_into_playable_songbird_input() {
         let url = YouTubeUrl::parse("https://youtu.be/dQw4w9WgXcQ").unwrap();
@@ -1463,33 +1505,48 @@ mod tests {
             * DISCORD_CHANNELS as usize
             * std::mem::size_of::<f32>();
 
-        let upstream_script = format!(
-            "[Console]::Error.WriteLine('ZEBOT_META:{{\"title\":\"Pipe Audio\",\"channel\":\"Pipe Channel\",\"duration\":1}}'); \
-             [Console]::Error.Flush(); \
-             $bytes = New-Object byte[] {frame_bytes}; \
-             $stdout = [Console]::OpenStandardOutput(); \
-             $stdout.Write($bytes, 0, $bytes.Length); \
-             $stdout.Flush()"
+        let temp = TempVoiceTestDir::create("attached-pipe");
+        let upstream_exe = temp.compile_helper(
+            "fake_yt_dlp",
+            &format!(
+                concat!(
+                    "use std::io::{{self, Write}};\n",
+                    "fn main() {{\n",
+                    "    let mut err = io::stderr();\n",
+                    "    let _ = err.write_all(b\"ZEBOT_META:{{\\\"title\\\":\\\"Pipe Audio\\\",\\\"channel\\\":\\\"Pipe Channel\\\",\\\"duration\\\":1}}\\n\");\n",
+                    "    let _ = err.flush();\n",
+                    "    let mut out = io::stdout();\n",
+                    "    let _ = out.write_all(&vec![0u8; {frame_bytes}]);\n",
+                    "    let _ = out.flush();\n",
+                    "}}\n"
+                ),
+                frame_bytes = frame_bytes
+            ),
         );
-        let downstream_script = concat!(
-            "$stdin = [Console]::OpenStandardInput(); ",
-            "$stdout = [Console]::OpenStandardOutput(); ",
-            "$stdin.CopyTo($stdout); ",
-            "$stdout.Flush()"
+        let downstream_exe = temp.compile_helper(
+            "fake_ffmpeg",
+            concat!(
+                "use std::io::{self, Read, Write};\n",
+                "fn main() {\n",
+                "    let mut stdin = io::stdin();\n",
+                "    let mut stdout = io::stdout();\n",
+                "    let mut buf = [0u8; 4096];\n",
+                "    while let Ok(read) = stdin.read(&mut buf) {\n",
+                "        if read == 0 {\n",
+                "            break;\n",
+                "        }\n",
+                "        if stdout.write_all(&buf[..read]).is_err() {\n",
+                "            break;\n",
+                "        }\n",
+                "        let _ = stdout.flush();\n",
+                "    }\n",
+                "}\n"
+            ),
         );
-        let downstream_args = vec![
-            "-NoLogo".to_string(),
-            "-NoProfile".to_string(),
-            "-NonInteractive".to_string(),
-            "-InputFormat".to_string(),
-            "None".to_string(),
-            "-Command".to_string(),
-            downstream_script.to_string(),
-        ];
 
         let resolved = prepare_yt_dlp_stream_with_command(
-            "powershell",
-            &powershell_command_args(&upstream_script),
+            &upstream_exe,
+            &[],
             &url,
             CancellationToken::new(),
             Duration::from_secs(10),
@@ -1502,7 +1559,7 @@ mod tests {
         assert_eq!(resolved.metadata.duration_seconds, Some(1));
 
         let (input, controller) =
-            attach_ffmpeg_to_prepared_stream(resolved.prepared, "powershell", &downstream_args)
+            attach_ffmpeg_to_prepared_stream(resolved.prepared, &downstream_exe, &[])
                 .await
                 .unwrap();
 
