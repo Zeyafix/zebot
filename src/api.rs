@@ -23,14 +23,146 @@ use tokio::task::JoinSet;
 use crate::config::Config;
 use crate::core::{AppCore, CoreError, VoiceBackend};
 use crate::state::{
-    BotStatus, DiscordConnectionState, GuildId, PlayRequest, PlaybackState, TrackMetadata, UserId,
-    VoiceChannelId, VoiceChannelInfo, VoiceChannelKind, VoiceMemberInfo, VoiceTarget,
+    BotStatus, GuildId, PlayRequest, TrackMetadata, UserId, VoiceChannelId, VoiceChannelInfo,
+    VoiceMemberInfo, VoiceTarget,
 };
 use crate::youtube::YouTubeUrl;
 
 pub const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;
 pub const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(10);
 pub const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub const ROUTE_STATUS: &str = "/status";
+pub const ROUTE_VOICE_CHANNELS: &str = "/voice-channels";
+pub const ROUTE_PLAY: &str = "/play";
+pub const ROUTE_STOP: &str = "/stop";
+pub const ROUTE_LEAVE: &str = "/leave";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApiRouteSpec {
+    pub method: &'static str,
+    pub path: &'static str,
+}
+
+pub const API_ROUTES: &[ApiRouteSpec] = &[
+    ApiRouteSpec {
+        method: "GET",
+        path: ROUTE_STATUS,
+    },
+    ApiRouteSpec {
+        method: "GET",
+        path: ROUTE_VOICE_CHANNELS,
+    },
+    ApiRouteSpec {
+        method: "POST",
+        path: ROUTE_PLAY,
+    },
+    ApiRouteSpec {
+        method: "POST",
+        path: ROUTE_STOP,
+    },
+    ApiRouteSpec {
+        method: "POST",
+        path: ROUTE_LEAVE,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ApiErrorCode {
+    AmbiguousTarget,
+    Cancelled,
+    GuildUnavailable,
+    InvalidBody,
+    InvalidJson,
+    InvalidRequest,
+    InvalidUrl,
+    MethodNotAllowed,
+    MissingTarget,
+    MissingVoicePermissions,
+    NotFound,
+    PayloadTooLarge,
+    RequestTimeout,
+    SerializationError,
+    Unauthorized,
+    UnsupportedMediaType,
+    UserNotInVoiceChannel,
+    VoiceBackendError,
+    VoiceChannelNotFound,
+}
+
+impl ApiErrorCode {
+    pub const ALL: &'static [Self] = &[
+        Self::AmbiguousTarget,
+        Self::Cancelled,
+        Self::GuildUnavailable,
+        Self::InvalidBody,
+        Self::InvalidJson,
+        Self::InvalidRequest,
+        Self::InvalidUrl,
+        Self::MethodNotAllowed,
+        Self::MissingTarget,
+        Self::MissingVoicePermissions,
+        Self::NotFound,
+        Self::PayloadTooLarge,
+        Self::RequestTimeout,
+        Self::SerializationError,
+        Self::Unauthorized,
+        Self::UnsupportedMediaType,
+        Self::UserNotInVoiceChannel,
+        Self::VoiceBackendError,
+        Self::VoiceChannelNotFound,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AmbiguousTarget => "ambiguous_target",
+            Self::Cancelled => "cancelled",
+            Self::GuildUnavailable => "guild_unavailable",
+            Self::InvalidBody => "invalid_body",
+            Self::InvalidJson => "invalid_json",
+            Self::InvalidRequest => "invalid_request",
+            Self::InvalidUrl => "invalid_url",
+            Self::MethodNotAllowed => "method_not_allowed",
+            Self::MissingTarget => "missing_target",
+            Self::MissingVoicePermissions => "missing_voice_permissions",
+            Self::NotFound => "not_found",
+            Self::PayloadTooLarge => "payload_too_large",
+            Self::RequestTimeout => "request_timeout",
+            Self::SerializationError => "serialization_error",
+            Self::Unauthorized => "unauthorized",
+            Self::UnsupportedMediaType => "unsupported_media_type",
+            Self::UserNotInVoiceChannel => "user_not_in_voice_channel",
+            Self::VoiceBackendError => "voice_backend_error",
+            Self::VoiceChannelNotFound => "voice_channel_not_found",
+        }
+    }
+
+    pub const fn status_code(self) -> u16 {
+        self.status().as_u16()
+    }
+
+    pub const fn status(self) -> StatusCode {
+        match self {
+            Self::AmbiguousTarget
+            | Self::InvalidBody
+            | Self::InvalidJson
+            | Self::InvalidRequest
+            | Self::InvalidUrl
+            | Self::MissingTarget => StatusCode::BAD_REQUEST,
+            Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::MissingVoicePermissions => StatusCode::FORBIDDEN,
+            Self::NotFound | Self::VoiceChannelNotFound => StatusCode::NOT_FOUND,
+            Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
+            Self::RequestTimeout => StatusCode::REQUEST_TIMEOUT,
+            Self::Cancelled | Self::UserNotInVoiceChannel => StatusCode::CONFLICT,
+            Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::SerializationError => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::VoiceBackendError => StatusCode::BAD_GATEWAY,
+            Self::GuildUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+}
 
 const CONTENT_TYPE_JSON: &str = "application/json; charset=utf-8";
 const BEARER_CHALLENGE: &str = "Bearer realm=\"zebot\"";
@@ -233,9 +365,9 @@ pub struct BotStatusResponse {
 impl From<BotStatus> for BotStatusResponse {
     fn from(status: BotStatus) -> Self {
         Self {
-            discord_state: serialize_discord_state(status.discord_state),
+            discord_state: status.discord_state.as_str(),
             voice_target: status.voice_target.map(VoiceTargetResponse::from),
-            playback_state: serialize_playback_state(status.playback_state),
+            playback_state: status.playback_state.as_str(),
             active_track: status.active_track.map(TrackMetadataResponse::from),
         }
     }
@@ -297,10 +429,7 @@ impl From<VoiceChannelInfo> for VoiceChannelResponse {
         Self {
             id: channel.id.to_string(),
             name: channel.name,
-            kind: match channel.kind {
-                VoiceChannelKind::Voice => "voice",
-                VoiceChannelKind::Stage => "stage",
-            },
+            kind: channel.kind.as_str(),
             members: channel
                 .members
                 .into_iter()
@@ -402,23 +531,6 @@ struct PlayApiRequest {
 #[serde(deny_unknown_fields)]
 struct EmptyObjectRequest {}
 
-fn serialize_discord_state(state: DiscordConnectionState) -> &'static str {
-    match state {
-        DiscordConnectionState::Disconnected => "disconnected",
-        DiscordConnectionState::Connecting => "connecting",
-        DiscordConnectionState::Connected => "connected",
-        DiscordConnectionState::ShuttingDown => "shutting_down",
-    }
-}
-
-fn serialize_playback_state(state: PlaybackState) -> &'static str {
-    match state {
-        PlaybackState::Idle => "idle",
-        PlaybackState::Loading => "loading",
-        PlaybackState::Playing => "playing",
-    }
-}
-
 fn is_json_content_type(headers: &HeaderMap) -> bool {
     let Some(value) = headers.get(header::CONTENT_TYPE) else {
         return false;
@@ -471,20 +583,17 @@ async fn read_bounded_body(headers: &HeaderMap, body: Incoming) -> Result<Bytes,
 fn body_read_error_response(error: BodyReadError) -> Response<Full<Bytes>> {
     match error {
         BodyReadError::PayloadTooLarge => error_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "payload_too_large",
+            ApiErrorCode::PayloadTooLarge,
             format!("request body exceeds maximum allowed size of {MAX_REQUEST_BODY_BYTES} bytes"),
             None,
         ),
         BodyReadError::Timeout => error_response(
-            StatusCode::REQUEST_TIMEOUT,
-            "request_timeout",
+            ApiErrorCode::RequestTimeout,
             "timed out while reading request body",
             None,
         ),
         BodyReadError::ReadFailed => error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_body",
+            ApiErrorCode::InvalidBody,
             "failed to read request body",
             None,
         ),
@@ -521,8 +630,7 @@ fn json_ok_response<T: Serialize>(value: &T) -> Response<Full<Bytes>> {
     match serde_json::to_vec(value) {
         Ok(bytes) => build_json_response(StatusCode::OK, bytes, None),
         Err(error) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "serialization_error",
+            ApiErrorCode::SerializationError,
             format!("failed to serialize response JSON: {error}"),
             None,
         ),
@@ -530,14 +638,13 @@ fn json_ok_response<T: Serialize>(value: &T) -> Response<Full<Bytes>> {
 }
 
 fn error_response(
-    status: StatusCode,
-    code: &'static str,
+    code: ApiErrorCode,
     message: impl Into<String>,
     extra_header: Option<(HeaderName, HeaderValue)>,
 ) -> Response<Full<Bytes>> {
     let envelope = ErrorEnvelope {
         error: ErrorDetail {
-            code,
+            code: code.as_str(),
             message: message.into(),
         },
     };
@@ -545,32 +652,22 @@ fn error_response(
         b"{\"error\":{\"code\":\"internal_error\",\"message\":\"failed to serialize error\"}}"
             .to_vec()
     });
-    build_json_response(status, payload, extra_header)
+    build_json_response(code.status(), payload, extra_header)
 }
 
 fn directory_error_response(error: VoiceDirectoryError) -> Response<Full<Bytes>> {
     match error {
-        VoiceDirectoryError::GuildUnavailable => error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "guild_unavailable",
-            error.to_string(),
-            None,
-        ),
-        VoiceDirectoryError::VoiceChannelNotFound(_) => error_response(
-            StatusCode::NOT_FOUND,
-            "voice_channel_not_found",
-            error.to_string(),
-            None,
-        ),
-        VoiceDirectoryError::UserNotInVoiceChannel(_) => error_response(
-            StatusCode::CONFLICT,
-            "user_not_in_voice_channel",
-            error.to_string(),
-            None,
-        ),
+        VoiceDirectoryError::GuildUnavailable => {
+            error_response(ApiErrorCode::GuildUnavailable, error.to_string(), None)
+        }
+        VoiceDirectoryError::VoiceChannelNotFound(_) => {
+            error_response(ApiErrorCode::VoiceChannelNotFound, error.to_string(), None)
+        }
+        VoiceDirectoryError::UserNotInVoiceChannel(_) => {
+            error_response(ApiErrorCode::UserNotInVoiceChannel, error.to_string(), None)
+        }
         VoiceDirectoryError::MissingVoicePermissions { .. } => error_response(
-            StatusCode::FORBIDDEN,
-            "missing_voice_permissions",
+            ApiErrorCode::MissingVoicePermissions,
             error.to_string(),
             None,
         ),
@@ -579,18 +676,12 @@ fn directory_error_response(error: VoiceDirectoryError) -> Response<Full<Bytes>>
 
 fn core_error_response(error: CoreError) -> Response<Full<Bytes>> {
     match error {
-        CoreError::InvalidUrl(url_error) => error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_url",
-            url_error.to_string(),
-            None,
-        ),
-        CoreError::Cancelled => {
-            error_response(StatusCode::CONFLICT, "cancelled", error.to_string(), None)
+        CoreError::InvalidUrl(url_error) => {
+            error_response(ApiErrorCode::InvalidUrl, url_error.to_string(), None)
         }
+        CoreError::Cancelled => error_response(ApiErrorCode::Cancelled, error.to_string(), None),
         CoreError::Backend(backend_error) => error_response(
-            StatusCode::BAD_GATEWAY,
-            "voice_backend_error",
+            ApiErrorCode::VoiceBackendError,
             backend_error.to_string(),
             None,
         ),
@@ -613,8 +704,7 @@ where
 {
     if !verify_bearer_authorization(request.headers(), &state.token) {
         return error_response(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
+            ApiErrorCode::Unauthorized,
             "missing or invalid Bearer token",
             Some((
                 header::WWW_AUTHENTICATE,
@@ -627,26 +717,23 @@ where
     let path = request.uri().path().to_string();
 
     match (method, path.as_str()) {
-        (Method::GET, "/status") => handle_get_status(state, request).await,
-        (Method::GET, "/voice-channels") => handle_get_voice_channels(state, request).await,
-        (Method::POST, "/play") => handle_post_play(state, request).await,
-        (Method::POST, "/stop") => handle_post_stop(state, request).await,
-        (Method::POST, "/leave") => handle_post_leave(state, request).await,
-        (_, "/status" | "/voice-channels") => error_response(
-            StatusCode::METHOD_NOT_ALLOWED,
-            "method_not_allowed",
+        (Method::GET, ROUTE_STATUS) => handle_get_status(state, request).await,
+        (Method::GET, ROUTE_VOICE_CHANNELS) => handle_get_voice_channels(state, request).await,
+        (Method::POST, ROUTE_PLAY) => handle_post_play(state, request).await,
+        (Method::POST, ROUTE_STOP) => handle_post_stop(state, request).await,
+        (Method::POST, ROUTE_LEAVE) => handle_post_leave(state, request).await,
+        (_, ROUTE_STATUS | ROUTE_VOICE_CHANNELS) => error_response(
+            ApiErrorCode::MethodNotAllowed,
             format!("method not allowed for {path}; expected GET"),
             Some((header::ALLOW, HeaderValue::from_static("GET"))),
         ),
-        (_, "/play" | "/stop" | "/leave") => error_response(
-            StatusCode::METHOD_NOT_ALLOWED,
-            "method_not_allowed",
+        (_, ROUTE_PLAY | ROUTE_STOP | ROUTE_LEAVE) => error_response(
+            ApiErrorCode::MethodNotAllowed,
             format!("method not allowed for {path}; expected POST"),
             Some((header::ALLOW, HeaderValue::from_static("POST"))),
         ),
         _ => error_response(
-            StatusCode::NOT_FOUND,
-            "not_found",
+            ApiErrorCode::NotFound,
             format!("unknown endpoint '{path}'"),
             None,
         ),
@@ -683,7 +770,7 @@ where
         Ok(channels) => {
             let payload = VoiceChannelsResponse {
                 guild_id: state.directory.guild_id().to_string(),
-                discord_state: serialize_discord_state(status.discord_state),
+                discord_state: status.discord_state.as_str(),
                 channels: channels
                     .into_iter()
                     .map(VoiceChannelResponse::from)
@@ -706,8 +793,7 @@ where
     let (parts, body) = request.into_parts();
     if !is_json_content_type(&parts.headers) {
         return error_response(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "unsupported_media_type",
+            ApiErrorCode::UnsupportedMediaType,
             "Content-Type must be application/json",
             None,
         );
@@ -722,8 +808,7 @@ where
         Ok(parsed) => parsed,
         Err(error) => {
             return error_response(
-                StatusCode::BAD_REQUEST,
-                "invalid_json",
+                ApiErrorCode::InvalidJson,
                 format!("invalid JSON payload: {error}"),
                 None,
             );
@@ -735,8 +820,7 @@ where
             Some(channel_id) => PlayApiTarget::Channel(channel_id),
             None => {
                 return error_response(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_request",
+                    ApiErrorCode::InvalidRequest,
                     "voice_channel_id must be a positive Discord snowflake ID",
                     None,
                 );
@@ -746,8 +830,7 @@ where
             Some(user_id) => PlayApiTarget::User(user_id),
             None => {
                 return error_response(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_request",
+                    ApiErrorCode::InvalidRequest,
                     "user_id must be a positive Discord snowflake ID",
                     None,
                 );
@@ -755,16 +838,14 @@ where
         },
         (None, None) => {
             return error_response(
-                StatusCode::BAD_REQUEST,
-                "missing_target",
+                ApiErrorCode::MissingTarget,
                 "specify either voice_channel_id or user_id",
                 None,
             );
         }
         (Some(_), Some(_)) => {
             return error_response(
-                StatusCode::BAD_REQUEST,
-                "ambiguous_target",
+                ApiErrorCode::AmbiguousTarget,
                 "specify either voice_channel_id or user_id, not both",
                 None,
             );
@@ -774,12 +855,7 @@ where
     let validated_url = match YouTubeUrl::parse(&payload.url) {
         Ok(url) => url,
         Err(error) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "invalid_url",
-                error.to_string(),
-                None,
-            );
+            return error_response(ApiErrorCode::InvalidUrl, error.to_string(), None);
         }
     };
 
@@ -834,8 +910,7 @@ async fn validate_optional_empty_body(
 
     if !is_json_content_type(headers) {
         return Some(error_response(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "unsupported_media_type",
+            ApiErrorCode::UnsupportedMediaType,
             "Content-Type must be application/json when sending a request body",
             None,
         ));
@@ -843,8 +918,7 @@ async fn validate_optional_empty_body(
 
     if let Err(error) = serde_json::from_slice::<EmptyObjectRequest>(&raw_body) {
         return Some(error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_json",
+            ApiErrorCode::InvalidJson,
             format!("expected empty body or empty JSON object {{}}: {error}"),
             None,
         ));
