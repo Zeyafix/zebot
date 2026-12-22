@@ -1,0 +1,35 @@
+name: Bug Report
+description: Report broken behavior, a regression, or a violated invariant
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Observed vs Expected Behavior
+      description: Describe what happened and what should happen instead.
+    validations:
+      required: true
+  - type: checkboxes
+    id: surfaces
+    attributes:
+      label: Affected Surfaces
+      options:
+        - label: Discord slash commands (/status, /play, /stop, /leave)
+        - label: Voice & YouTube streaming (yt-dlp / ffmpeg / Songbird)
+        - label: Local HTTP/JSON API (127.0.0.1)
+        - label: Windows launcher (launch.bat)
+        - label: Core, config, or build guardrails
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction Steps & Environment
+      description: Commit/branch, OS, external tool versions (yt-dlp/ffmpeg), and exact steps or failing command.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Regression test(s), reversibility checks, and verification scope needed to close this bug.
+    validations:
+      required: true

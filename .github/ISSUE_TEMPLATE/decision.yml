@@ -1,0 +1,32 @@
+name: Architectural / Product Decision
+description: Record a design decision, tradeoff, or compatibility policy
+labels: ["decision"]
+body:
+  - type: textarea
+    id: context
+    attributes:
+      label: Context & Problem
+      description: What architectural or product question needs a decision, and why now?
+    validations:
+      required: true
+  - type: textarea
+    id: options
+    attributes:
+      label: Options & Tradeoffs
+      description: Compare concrete alternatives, risks, scalability, and YAGNI implications.
+    validations:
+      required: true
+  - type: textarea
+    id: decision
+    attributes:
+      label: Proposed Decision & Consequences
+      description: Chosen direction, preserved invariants, and accepted risks (if any).
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: How the Architecture & Tests Enforce This
+      description: Module boundaries, type contracts, or tests/YAML fixtures that encode the decision in code.
+    validations:
+      required: true

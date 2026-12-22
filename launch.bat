@@ -104,7 +104,7 @@ goto :maybe_build
 :check_env_fallback
 if defined DISCORD_TOKEN goto :maybe_build
 echo Error: .env file not found at "%REPO_ROOT%\.env".
-echo Copy .env.example to .env and fill in the required values (see docs/quick-start.md).
+echo Copy .env.example to .env and fill in the required values (see README.md).
 exit /b 1
 
 :maybe_build
@@ -123,7 +123,7 @@ cargo build --bin zebot
 set "BUILD_CODE=%ERRORLEVEL%"
 popd
 if not "%BUILD_CODE%"=="0" (
-    echo Error: cargo build failed. Ensure the Rust toolchain, C/C++ Build Tools, and cmake are installed ^(see docs/quick-start.md^).
+    echo Error: cargo build failed. Ensure the Rust toolchain, C/C++ Build Tools, and cmake are installed ^(see README.md^).
     exit /b 1
 )
 goto :check_binary_exists
@@ -134,7 +134,7 @@ if exist "%REPO_ROOT%\target\debug\zebot.exe" (
     goto :check_binary_exists
 )
 echo Error: Rust toolchain (cargo) was not found on PATH, and target\debug\zebot.exe does not exist.
-echo Install Rust from https://rustup.rs/ and C/C++ Build Tools + cmake (see docs/quick-start.md).
+echo Install Rust from https://rustup.rs/ and C/C++ Build Tools + cmake (see README.md).
 exit /b 1
 
 :check_binary_exists
@@ -620,7 +620,7 @@ try {
         } elseif ($stdoutText.Length -gt 0) {
             Write-Output $stdoutText
         }
-        Write-Output 'See temp\launcher\zebot.stderr.log and docs\quick-start.md for details.'
+        Write-Output 'See temp\launcher\zebot.stderr.log and README.md for details.'
         exit 1
     }
 
@@ -1024,7 +1024,7 @@ function Invoke-InteractiveRun {
         if ($exitCode -ne 0) {
             Write-Output ''
             Write-Output "Error: Zebot exited with code $exitCode."
-            Write-Output 'See temp\launcher\zebot.stderr.log and docs\quick-start.md for details.'
+            Write-Output 'See temp\launcher\zebot.stderr.log and README.md for details.'
             exit 1
         }
         Write-Output ''

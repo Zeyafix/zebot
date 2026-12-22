@@ -68,7 +68,7 @@ impl fmt::Display for DependencyCheckError {
         }
         write!(
             f,
-            "install the missing tools and ensure they are on PATH (see docs/quick-start.md)"
+            "install the missing tools and ensure they are on PATH (see README.md)"
         )
     }
 }
