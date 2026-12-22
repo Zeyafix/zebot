@@ -255,15 +255,10 @@ fn looks_like_local_path(raw: &str) -> bool {
     }
 
     let bytes = raw.as_bytes();
-    if bytes.len() >= 3
+    bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && (bytes[2] == b'\\' || bytes[2] == b'/')
-    {
-        return true;
-    }
-
-    false
 }
 
 fn is_disallowed_url_byte(byte: u8) -> bool {

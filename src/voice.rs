@@ -1119,7 +1119,9 @@ fn to_songbird_channel_id(channel_id: VoiceChannelId) -> Option<SongbirdChannelI
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
+    #[cfg(windows)]
     use std::process::Command as StdCommand;
+    #[cfg(windows)]
     use std::time::Duration;
 
     use songbird::driver::CryptoMode;
@@ -1128,11 +1130,14 @@ mod tests {
 
     use super::{
         DISCORD_CHANNELS, DISCORD_SAMPLE_RATE, YT_DLP_METADATA_PREFIX,
-        YT_DLP_METADATA_PRINT_TEMPLATE, attach_ffmpeg_to_prepared_stream, build_ffmpeg_pcm_args,
-        build_songbird_config, build_yt_dlp_stream_args, parse_yt_dlp_metadata,
-        parse_yt_dlp_metadata_line, prepare_yt_dlp_stream_with_command,
+        YT_DLP_METADATA_PRINT_TEMPLATE, build_ffmpeg_pcm_args, build_songbird_config,
+        build_yt_dlp_stream_args, parse_yt_dlp_metadata, parse_yt_dlp_metadata_line,
     };
-    use crate::core::{CancellationToken, VoiceBackendError};
+    #[cfg(windows)]
+    use super::{attach_ffmpeg_to_prepared_stream, prepare_yt_dlp_stream_with_command};
+    #[cfg(windows)]
+    use crate::core::CancellationToken;
+    use crate::core::VoiceBackendError;
     use crate::youtube::YouTubeUrl;
 
     #[test]
