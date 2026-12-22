@@ -39,7 +39,8 @@
 - **Трекер задач и решений — GitHub Issues.** Новые фичи, баги, улучшения и архитектурные решения заводятся и обсуждаются в GitHub Issues (`gh issue list`, `gh issue view`, формы в `.github/ISSUE_TEMPLATE/`). Перед началом работы проверь релевантные открытые Issues; если подходящего нет — заведи новый (сложные фичи могут разбиваться на дочерние Issues).
 - **Код, архитектура и тесты — единый источник правды.** Хорошая кодовая база позволяет другому человеку или агенту легко вносить значимые изменения, добавлять и убирать фичи, ничего не ломая. В собственных Rust-исходниках (`src/`, `tests/`, `build.rs`) действует сборочный запрет комментариев (`build.rs` + `src/comment_guard.rs`), `unsafe_code = "forbid"` и строгие Clippy-линты (`Cargo.toml`): на вопрос «почему так» отвечают архитектура, типы, границы модулей и тесты с говорящими именами, а в крайнем случае — связанный Issue или PR.
 - **Минимум Markdown.** Из `.md` файлов в репозитории хранятся только `README.md`, `AGENTS.md` и скиллы в `.agents/skills/`.
-- **Ветки, PR и замеры.** Основная ветка интеграции — `main`; рабочие ветки создаются от `main` и вливаются через PR. Временные файлы и замеры среды (например, latency запуска `/play`) не коммитятся в Git и складываются в `temp/` (например, `temp/bench/`, `temp/pr/`, `temp/launcher/`).
+- **Живой YAML-снапшот публичной поверхности (`impact/surface.yaml`).** Публичная поверхность Zebot (маршруты и коды ошибок локального HTTP API, Discord slash-команды, `BotStatus` / `PlaybackState`, компиляционные guardrails, прямые зависимости `Cargo.toml`, модули в `src/` и счётчики тестов) фиксируется в `impact/surface.yaml` и автоматически проверяется тестом `tests/impact.rs` без архивных файлов по PR и без сторонних рантаймов.
+- **Ветки, PR и замеры.** Основная ветка интеграции — `main`; рабочие ветки создаются от `main` и вливаются через PR. Временные файлы и замеры среды, зависящие от машины (например, latency запуска `/play`), не коммитятся в Git и складываются в `temp/` (в частности, `temp/bench/` для отчётов `Before -> After` в PR, `temp/pr/`, `temp/launcher/`).
 
 ## Минимум зависимостей
 
@@ -50,7 +51,9 @@
 Перед открытием PR прогоняй стандартный набор локальных проверок:
 
 - `cargo check` — компиляция и проверка запрета комментариев (`build.rs`);
-- `cargo test` — юнит- и интеграционные тесты (`tests/api.rs`, `tests/guardrails.rs`, на Windows также `tests/launcher_windows.rs`);
+- `cargo test` — юнит- и интеграционные тесты (`tests/api.rs`, `tests/guardrails.rs`, `tests/impact.rs`, на Windows также `tests/launcher_windows.rs`);
+- `cargo test --test impact` — проверка, что `impact/surface.yaml` совпадает с текущей поверхностью проекта;
+- `ZEBOT_UPDATE_IMPACT=1 cargo test --test impact` (в PowerShell: `$env:ZEBOT_UPDATE_IMPACT="1"; cargo test --test impact; Remove-Item Env:ZEBOT_UPDATE_IMPACT`) — детерминированное обновление `impact/surface.yaml` с LF-окончаниями строк после намеренных изменений публичной поверхности;
 - `cargo clippy --all-targets -- -D warnings` — строгие линты без `unwrap`/`expect`/`panic` в продакшн-коде;
 - `cargo fmt --check` — форматирование Rust.
 

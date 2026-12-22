@@ -1,0 +1,231 @@
+schema_version: 1
+package:
+  name: zebot
+  version: "0.1.0"
+  edition: "2024"
+http_api:
+  auth: bearer
+  max_request_body_bytes: 16384
+  routes:
+    - method: POST
+      path: /leave
+    - method: POST
+      path: /play
+    - method: GET
+      path: /status
+    - method: POST
+      path: /stop
+    - method: GET
+      path: /voice-channels
+  error_codes:
+    - code: ambiguous_target
+      status: 400
+    - code: cancelled
+      status: 409
+    - code: guild_unavailable
+      status: 503
+    - code: invalid_body
+      status: 400
+    - code: invalid_json
+      status: 400
+    - code: invalid_request
+      status: 400
+    - code: invalid_url
+      status: 400
+    - code: method_not_allowed
+      status: 405
+    - code: missing_target
+      status: 400
+    - code: missing_voice_permissions
+      status: 403
+    - code: not_found
+      status: 404
+    - code: payload_too_large
+      status: 413
+    - code: request_timeout
+      status: 408
+    - code: serialization_error
+      status: 500
+    - code: unauthorized
+      status: 401
+    - code: unsupported_media_type
+      status: 415
+    - code: user_not_in_voice_channel
+      status: 409
+    - code: voice_backend_error
+      status: 502
+    - code: voice_channel_not_found
+      status: 404
+discord:
+  slash_commands:
+    - name: leave
+      options: []
+    - name: play
+      options:
+        - name: url
+          kind: string
+          required: true
+    - name: status
+      options: []
+    - name: stop
+      options: []
+state:
+  bot_status_fields:
+    - active_track
+    - discord_state
+    - playback_state
+    - voice_target
+  discord_connection_states:
+    - disconnected
+    - connecting
+    - connected
+    - shutting_down
+  playback_states:
+    - idle
+    - loading
+    - playing
+  voice_channel_kinds:
+    - voice
+    - stage
+guardrails:
+  build_script: build.rs
+  unsafe_code: forbid
+  zero_rust_comments: true
+  rust_lints:
+    unsafe_code: forbid
+    unused_must_use: deny
+  clippy_lints:
+    dbg_macro: deny
+    expect_used: deny
+    panic: deny
+    todo: deny
+    unimplemented: deny
+    unwrap_used: deny
+dependencies:
+  direct:
+    - name: http
+      version: "1"
+      default_features: true
+      features: []
+    - name: http-body-util
+      version: "0.1"
+      default_features: true
+      features: []
+    - name: hyper
+      version: "1"
+      default_features: false
+      features:
+        - http1
+        - server
+    - name: hyper-util
+      version: "0.1"
+      default_features: false
+      features:
+        - tokio
+    - name: serde
+      version: "1"
+      default_features: false
+      features:
+        - derive
+        - std
+    - name: serde_json
+      version: "1"
+      default_features: false
+      features:
+        - std
+    - name: serenity
+      version: "0.12"
+      default_features: false
+      features:
+        - builder
+        - cache
+        - client
+        - gateway
+        - http
+        - model
+        - rustls_backend
+        - voice
+    - name: songbird
+      version: "0.6.1"
+      default_features: false
+      features:
+        - driver
+        - gateway
+        - rustls
+        - serenity
+        - tungstenite
+    - name: symphonia
+      version: "0.5"
+      default_features: false
+      features:
+        - pcm
+    - name: tokio
+      version: "1"
+      default_features: false
+      features:
+        - io-util
+        - macros
+        - net
+        - process
+        - rt-multi-thread
+        - signal
+        - sync
+        - time
+  dev: []
+  build: []
+source_modules:
+  - src/api.rs
+  - src/comment_guard.rs
+  - src/config.rs
+  - src/core.rs
+  - src/dependencies.rs
+  - src/discord.rs
+  - src/lib.rs
+  - src/main.rs
+  - src/state.rs
+  - src/voice.rs
+  - src/youtube.rs
+tests:
+  total: 104
+  unit_total: 83
+  integration_total: 21
+  suites:
+    - path: src/api.rs
+      kind: unit
+      count: 6
+    - path: src/comment_guard.rs
+      kind: unit
+      count: 9
+    - path: src/config.rs
+      kind: unit
+      count: 11
+    - path: src/core.rs
+      kind: unit
+      count: 14
+    - path: src/dependencies.rs
+      kind: unit
+      count: 4
+    - path: src/discord.rs
+      kind: unit
+      count: 18
+    - path: src/state.rs
+      kind: unit
+      count: 2
+    - path: src/voice.rs
+      kind: unit
+      count: 13
+    - path: src/youtube.rs
+      kind: unit
+      count: 6
+    - path: tests/api.rs
+      kind: integration
+      count: 7
+    - path: tests/guardrails.rs
+      kind: integration
+      count: 2
+    - path: tests/impact.rs
+      kind: integration
+      count: 6
+    - path: tests/launcher_windows.rs
+      kind: integration
+      count: 6

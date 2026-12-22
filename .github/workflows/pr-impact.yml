@@ -1,0 +1,467 @@
+name: PR Impact
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+
+permissions: {}
+
+concurrency:
+  group: pr-impact-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  impact-summary:
+    name: PR Impact Summary
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Render and post PR Impact summary
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CAN_COMMENT: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const { execFileSync } = require('node:child_process');
+
+            const MARKER = '<!-- zebot-pr-impact -->';
+            const SNAPSHOT_PATH = 'impact/surface.yaml';
+            const MAX_DIFF_CHARS = 12000;
+
+            function readGitFile(sha, relPath) {
+              try {
+                return execFileSync('git', ['show', `${sha}:${relPath}`], {
+                  encoding: 'utf8',
+                  stdio: ['ignore', 'pipe', 'ignore'],
+                });
+              } catch {
+                return null;
+              }
+            }
+
+            function readWorkingFile(relPath) {
+              return fs.existsSync(relPath) ? fs.readFileSync(relPath, 'utf8') : null;
+            }
+
+            function readSnapshotDiff(baseSha, relPath) {
+              try {
+                return execFileSync(
+                  'git',
+                  ['diff', '--unified=3', baseSha, 'HEAD', '--', relPath],
+                  { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+                ).trim();
+              } catch {
+                return '';
+              }
+            }
+
+            function parseScalar(raw) {
+              const value = raw.trim();
+              if (value === '[]') return [];
+              if (value === '{}') return {};
+              if (value === 'true') return true;
+              if (value === 'false') return false;
+              if (value === 'null' || value === '~') return null;
+              if (value.startsWith('"') && value.endsWith('"')) {
+                return JSON.parse(value);
+              }
+              if (value.startsWith("'") && value.endsWith("'")) {
+                return value.slice(1, -1).replace(/''/g, "'");
+              }
+              if (/^-?\d+$/.test(value)) {
+                return Number.parseInt(value, 10);
+              }
+              return value;
+            }
+
+            function splitKeyValue(text) {
+              const idx = text.indexOf(':');
+              if (idx === -1) return null;
+              return [text.slice(0, idx).trim(), text.slice(idx + 1).trim()];
+            }
+
+            function parseYaml(text) {
+              const lines = text
+                .replace(/\r\n/g, '\n')
+                .split('\n')
+                .map((raw) => ({
+                  indent: raw.match(/^ */)[0].length,
+                  trimmed: raw.trim(),
+                }))
+                .filter((line) => line.trimmed.length > 0 && !line.trimmed.startsWith('#'));
+
+              let pos = 0;
+
+              function parseBlock(expectedIndent) {
+                if (pos >= lines.length || lines[pos].indent < expectedIndent) {
+                  return null;
+                }
+                if (lines[pos].trimmed.startsWith('- ')) {
+                  return parseSeq(lines[pos].indent);
+                }
+                return parseMap(lines[pos].indent);
+              }
+
+              function parseSeq(seqIndent) {
+                const items = [];
+                while (pos < lines.length && lines[pos].indent === seqIndent && lines[pos].trimmed.startsWith('- ')) {
+                  const rest = lines[pos].trimmed.slice(2).trim();
+                  const itemIndent = seqIndent + 2;
+                  pos += 1;
+                  const kv = splitKeyValue(rest);
+                  if (kv && !rest.startsWith('"') && !rest.startsWith("'")) {
+                    const obj = {};
+                    const [k, v] = kv;
+                    if (v === '') {
+                      obj[k] = pos < lines.length && lines[pos].indent > itemIndent
+                        ? parseBlock(lines[pos].indent)
+                        : null;
+                    } else {
+                      obj[k] = parseScalar(v);
+                    }
+                    if (pos < lines.length && lines[pos].indent >= itemIndent) {
+                      Object.assign(obj, parseMap(itemIndent));
+                    }
+                    items.push(obj);
+                  } else if (rest === '') {
+                    items.push(parseBlock(itemIndent));
+                  } else {
+                    items.push(parseScalar(rest));
+                  }
+                }
+                return items;
+              }
+
+              function parseMap(mapIndent) {
+                const obj = {};
+                while (pos < lines.length && lines[pos].indent === mapIndent && !lines[pos].trimmed.startsWith('- ')) {
+                  const kv = splitKeyValue(lines[pos].trimmed);
+                  if (!kv) break;
+                  const [k, v] = kv;
+                  pos += 1;
+                  if (v === '') {
+                    obj[k] = pos < lines.length && lines[pos].indent > mapIndent
+                      ? parseBlock(lines[pos].indent)
+                      : null;
+                  } else {
+                    obj[k] = parseScalar(v);
+                  }
+                }
+                return obj;
+              }
+
+              return parseBlock(0) || {};
+            }
+
+            function formatDelta(before, after) {
+              if (before === null && after === null) return '—';
+              if (before === null) return `+${after}`;
+              if (after === null) return `-${before}`;
+              const diff = after - before;
+              if (diff === 0) return '—';
+              return diff > 0 ? `+${diff}` : `${diff}`;
+            }
+
+            function formatCount(value) {
+              return value === null ? '—' : String(value);
+            }
+
+            function setDiff(beforeItems, afterItems) {
+              const beforeSet = new Set(beforeItems);
+              const afterSet = new Set(afterItems);
+              const added = [...afterSet].filter((item) => !beforeSet.has(item)).sort();
+              const removed = [...beforeSet].filter((item) => !afterSet.has(item)).sort();
+              return { added, removed };
+            }
+
+            function mapDiff(beforeMap, afterMap) {
+              const keys = new Set([...Object.keys(beforeMap), ...Object.keys(afterMap)]);
+              const added = [];
+              const removed = [];
+              const changed = [];
+              for (const key of [...keys].sort()) {
+                const inBefore = Object.prototype.hasOwnProperty.call(beforeMap, key);
+                const inAfter = Object.prototype.hasOwnProperty.call(afterMap, key);
+                if (!inBefore && inAfter) {
+                  added.push([key, afterMap[key]]);
+                } else if (inBefore && !inAfter) {
+                  removed.push([key, beforeMap[key]]);
+                } else if (beforeMap[key] !== afterMap[key]) {
+                  changed.push([key, beforeMap[key], afterMap[key]]);
+                }
+              }
+              return { added, removed, changed };
+            }
+
+            function describeRoutes(doc) {
+              return (doc?.http_api?.routes || []).map((r) => `${r.method} ${r.path}`);
+            }
+
+            function describeErrorCodes(doc) {
+              const out = {};
+              for (const entry of doc?.http_api?.error_codes || []) {
+                out[entry.code] = String(entry.status);
+              }
+              return out;
+            }
+
+            function describeCommands(doc) {
+              const out = {};
+              for (const cmd of doc?.discord?.slash_commands || []) {
+                const opts = (cmd.options || [])
+                  .map((o) => `${o.name}:${o.kind}${o.required ? '!' : '?'}`)
+                  .join(', ');
+                out[`/${cmd.name}`] = opts ? `(${opts})` : '(no options)';
+              }
+              return out;
+            }
+
+            function describeDeps(list) {
+              const out = {};
+              for (const dep of list || []) {
+                const feats = (dep.features || []).join(', ');
+                out[dep.name] = `${dep.version} (default-features=${dep.default_features}${feats ? `, features=[${feats}]` : ''})`;
+              }
+              return out;
+            }
+
+            function describeSuites(doc) {
+              const out = {};
+              for (const suite of doc?.tests?.suites || []) {
+                out[suite.path] = `${suite.count} (${suite.kind})`;
+              }
+              return out;
+            }
+
+            const baseSha = process.env.BASE_SHA;
+            const beforeRaw = readGitFile(baseSha, SNAPSHOT_PATH);
+            const afterRaw = readWorkingFile(SNAPSHOT_PATH);
+            const before = beforeRaw ? parseYaml(beforeRaw) : null;
+            const after = afterRaw ? parseYaml(afterRaw) : null;
+
+            const lines = [MARKER, '## PR Impact', ''];
+
+            if (!before && !after) {
+              lines.push(`No \`${SNAPSHOT_PATH}\` snapshot exists on either the base or head branch.`);
+            } else {
+              const isIdentical = beforeRaw !== null && afterRaw !== null && beforeRaw === afterRaw;
+              if (!before && after) {
+                lines.push(`Introduces the live public surface snapshot in \`${SNAPSHOT_PATH}\`.`);
+              } else if (before && !after) {
+                lines.push(`Removes \`${SNAPSHOT_PATH}\` from the repository.`);
+              } else if (isIdentical) {
+                lines.push(`No public surface changes detected in \`${SNAPSHOT_PATH}\`.`);
+              } else {
+                lines.push(`Detected public surface changes in \`${SNAPSHOT_PATH}\`.`);
+              }
+
+              const beforeRoutes = before ? describeRoutes(before) : null;
+              const afterRoutes = after ? describeRoutes(after) : null;
+              const beforeErrors = before ? describeErrorCodes(before) : null;
+              const afterErrors = after ? describeErrorCodes(after) : null;
+              const beforeCommands = before ? describeCommands(before) : null;
+              const afterCommands = after ? describeCommands(after) : null;
+              const beforeDeps = before ? describeDeps(before.dependencies?.direct) : null;
+              const afterDeps = after ? describeDeps(after.dependencies?.direct) : null;
+              const beforeModules = before ? (before.source_modules || []) : null;
+              const afterModules = after ? (after.source_modules || []) : null;
+
+              const beforeTests = before?.tests ? before.tests.total : null;
+              const afterTests = after?.tests ? after.tests.total : null;
+              const beforeTestsLabel = before?.tests
+                ? `${before.tests.unit_total} / ${before.tests.integration_total} (${before.tests.total})`
+                : '—';
+              const afterTestsLabel = after?.tests
+                ? `${after.tests.unit_total} / ${after.tests.integration_total} (${after.tests.total})`
+                : '—';
+
+              const beforeGuard = before?.guardrails
+                ? `\`${before.guardrails.unsafe_code}\` / \`${before.guardrails.zero_rust_comments}\``
+                : '—';
+              const afterGuard = after?.guardrails
+                ? `\`${after.guardrails.unsafe_code}\` / \`${after.guardrails.zero_rust_comments}\``
+                : '—';
+              const guardDelta = beforeGuard === afterGuard
+                ? '—'
+                : (!before && after ? 'added' : (before && !after ? 'removed' : 'changed'));
+
+              lines.push('');
+              lines.push('| Surface | Before | After | Delta |');
+              lines.push('| --- | --- | --- | --- |');
+              lines.push(`| HTTP API routes | ${formatCount(beforeRoutes ? beforeRoutes.length : null)} | ${formatCount(afterRoutes ? afterRoutes.length : null)} | ${formatDelta(beforeRoutes ? beforeRoutes.length : null, afterRoutes ? afterRoutes.length : null)} |`);
+              lines.push(`| HTTP API error codes | ${formatCount(beforeErrors ? Object.keys(beforeErrors).length : null)} | ${formatCount(afterErrors ? Object.keys(afterErrors).length : null)} | ${formatDelta(beforeErrors ? Object.keys(beforeErrors).length : null, afterErrors ? Object.keys(afterErrors).length : null)} |`);
+              lines.push(`| Discord slash commands | ${formatCount(beforeCommands ? Object.keys(beforeCommands).length : null)} | ${formatCount(afterCommands ? Object.keys(afterCommands).length : null)} | ${formatDelta(beforeCommands ? Object.keys(beforeCommands).length : null, afterCommands ? Object.keys(afterCommands).length : null)} |`);
+              lines.push(`| Direct Cargo dependencies | ${formatCount(beforeDeps ? Object.keys(beforeDeps).length : null)} | ${formatCount(afterDeps ? Object.keys(afterDeps).length : null)} | ${formatDelta(beforeDeps ? Object.keys(beforeDeps).length : null, afterDeps ? Object.keys(afterDeps).length : null)} |`);
+              lines.push(`| Source modules | ${formatCount(beforeModules ? beforeModules.length : null)} | ${formatCount(afterModules ? afterModules.length : null)} | ${formatDelta(beforeModules ? beforeModules.length : null, afterModules ? afterModules.length : null)} |`);
+              lines.push(`| Tests (unit / integration) | ${beforeTestsLabel} | ${afterTestsLabel} | ${formatDelta(beforeTests, afterTests)} |`);
+              lines.push(`| Guardrails (\`unsafe_code\` / zero comments) | ${beforeGuard} | ${afterGuard} | ${guardDelta} |`);
+
+              if (!isIdentical && before && after) {
+                const details = [];
+
+                const routeDelta = setDiff(beforeRoutes, afterRoutes);
+                if (routeDelta.added.length || routeDelta.removed.length) {
+                  const parts = [];
+                  if (routeDelta.added.length) parts.push(`added ${routeDelta.added.map((r) => `\`${r}\``).join(', ')}`);
+                  if (routeDelta.removed.length) parts.push(`removed ${routeDelta.removed.map((r) => `\`${r}\``).join(', ')}`);
+                  details.push(`- **HTTP API routes**: ${parts.join('; ')}`);
+                }
+
+                const errorDelta = mapDiff(beforeErrors, afterErrors);
+                if (errorDelta.added.length || errorDelta.removed.length || errorDelta.changed.length) {
+                  const parts = [];
+                  if (errorDelta.added.length) parts.push(`added ${errorDelta.added.map(([k, v]) => `\`${k}\` (${v})`).join(', ')}`);
+                  if (errorDelta.removed.length) parts.push(`removed ${errorDelta.removed.map(([k, v]) => `\`${k}\` (${v})`).join(', ')}`);
+                  if (errorDelta.changed.length) parts.push(`changed ${errorDelta.changed.map(([k, b, a]) => `\`${k}\` (${b} → ${a})`).join(', ')}`);
+                  details.push(`- **HTTP API error codes**: ${parts.join('; ')}`);
+                }
+
+                const cmdDelta = mapDiff(beforeCommands, afterCommands);
+                if (cmdDelta.added.length || cmdDelta.removed.length || cmdDelta.changed.length) {
+                  const parts = [];
+                  if (cmdDelta.added.length) parts.push(`added ${cmdDelta.added.map(([k, v]) => `\`${k}\` ${v}`).join(', ')}`);
+                  if (cmdDelta.removed.length) parts.push(`removed ${cmdDelta.removed.map(([k]) => `\`${k}\``).join(', ')}`);
+                  if (cmdDelta.changed.length) parts.push(`changed ${cmdDelta.changed.map(([k, b, a]) => `\`${k}\` (${b} → ${a})`).join(', ')}`);
+                  details.push(`- **Discord slash commands**: ${parts.join('; ')}`);
+                }
+
+                const stateFields = [
+                  ['bot_status_fields', 'BotStatus fields'],
+                  ['discord_connection_states', 'DiscordConnectionState'],
+                  ['playback_states', 'PlaybackState'],
+                  ['voice_channel_kinds', 'VoiceChannelKind'],
+                ];
+                for (const [key, label] of stateFields) {
+                  const diff = setDiff(before.state?.[key] || [], after.state?.[key] || []);
+                  if (diff.added.length || diff.removed.length) {
+                    const parts = [];
+                    if (diff.added.length) parts.push(`added ${diff.added.map((v) => `\`${v}\``).join(', ')}`);
+                    if (diff.removed.length) parts.push(`removed ${diff.removed.map((v) => `\`${v}\``).join(', ')}`);
+                    details.push(`- **${label}**: ${parts.join('; ')}`);
+                  }
+                }
+
+                for (const [key, label] of [['rust_lints', 'Rust lints'], ['clippy_lints', 'Clippy lints']]) {
+                  const diff = mapDiff(before.guardrails?.[key] || {}, after.guardrails?.[key] || {});
+                  if (diff.added.length || diff.removed.length || diff.changed.length) {
+                    const parts = [];
+                    if (diff.added.length) parts.push(`added ${diff.added.map(([k, v]) => `\`${k}=${v}\``).join(', ')}`);
+                    if (diff.removed.length) parts.push(`removed ${diff.removed.map(([k]) => `\`${k}\``).join(', ')}`);
+                    if (diff.changed.length) parts.push(`changed ${diff.changed.map(([k, b, a]) => `\`${k}\` (${b} → ${a})`).join(', ')}`);
+                    details.push(`- **${label}**: ${parts.join('; ')}`);
+                  }
+                }
+
+                for (const [key, label] of [['direct', 'Direct dependencies'], ['dev', 'Dev dependencies'], ['build', 'Build dependencies']]) {
+                  const diff = mapDiff(describeDeps(before.dependencies?.[key]), describeDeps(after.dependencies?.[key]));
+                  if (diff.added.length || diff.removed.length || diff.changed.length) {
+                    const parts = [];
+                    if (diff.added.length) parts.push(`added ${diff.added.map(([k, v]) => `\`${k}\` ${v}`).join(', ')}`);
+                    if (diff.removed.length) parts.push(`removed ${diff.removed.map(([k]) => `\`${k}\``).join(', ')}`);
+                    if (diff.changed.length) parts.push(`changed ${diff.changed.map(([k, b, a]) => `\`${k}\` (${b} → ${a})`).join(', ')}`);
+                    details.push(`- **${label}**: ${parts.join('; ')}`);
+                  }
+                }
+
+                const modDelta = setDiff(beforeModules, afterModules);
+                if (modDelta.added.length || modDelta.removed.length) {
+                  const parts = [];
+                  if (modDelta.added.length) parts.push(`added ${modDelta.added.map((m) => `\`${m}\``).join(', ')}`);
+                  if (modDelta.removed.length) parts.push(`removed ${modDelta.removed.map((m) => `\`${m}\``).join(', ')}`);
+                  details.push(`- **Source modules**: ${parts.join('; ')}`);
+                }
+
+                const suiteDelta = mapDiff(describeSuites(before), describeSuites(after));
+                if (suiteDelta.added.length || suiteDelta.removed.length || suiteDelta.changed.length) {
+                  const parts = [];
+                  if (suiteDelta.added.length) parts.push(`added ${suiteDelta.added.map(([k, v]) => `\`${k}\`: ${v}`).join(', ')}`);
+                  if (suiteDelta.removed.length) parts.push(`removed ${suiteDelta.removed.map(([k]) => `\`${k}\``).join(', ')}`);
+                  if (suiteDelta.changed.length) parts.push(`changed ${suiteDelta.changed.map(([k, b, a]) => `\`${k}\` (${b} → ${a})`).join(', ')}`);
+                  details.push(`- **Test suites**: ${parts.join('; ')}`);
+                }
+
+                if (details.length > 0) {
+                  lines.push('', '### Surface Changes', '', ...details);
+                }
+              }
+
+              const rawDiff = readSnapshotDiff(baseSha, SNAPSHOT_PATH);
+              if (rawDiff.length > 0) {
+                const displayDiff = rawDiff.length > MAX_DIFF_CHARS
+                  ? `${rawDiff.slice(0, MAX_DIFF_CHARS)}\n... (diff truncated)`
+                  : rawDiff;
+                lines.push(
+                  '',
+                  `<details><summary>Raw <code>${SNAPSHOT_PATH}</code> diff</summary>`,
+                  '',
+                  '```diff',
+                  displayDiff,
+                  '```',
+                  '',
+                  '</details>',
+                );
+              }
+            }
+
+            const body = `${lines.join('\n')}\n`;
+            await core.summary.addRaw(body).write();
+
+            if (process.env.CAN_COMMENT !== 'true') {
+              core.info('Skipping PR comment for fork pull request; wrote impact summary to job summary.');
+              return;
+            }
+
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+
+            const existing = comments.find(
+              (comment) =>
+                comment.body &&
+                comment.body.includes(MARKER) &&
+                comment.user &&
+                comment.user.type === 'Bot',
+            );
+
+            if (existing) {
+              if (existing.body.trim() === body.trim()) {
+                core.info(`Sticky PR Impact comment #${existing.id} is already up to date.`);
+              } else {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existing.id,
+                  body,
+                });
+                core.info(`Updated sticky PR Impact comment #${existing.id}.`);
+              }
+            } else {
+              const created = await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+              core.info(`Created sticky PR Impact comment #${created.data.id}.`);
+            }

@@ -78,6 +78,17 @@ pub enum VoiceChannelKind {
     Stage,
 }
 
+impl VoiceChannelKind {
+    pub const ALL: &'static [Self] = &[Self::Voice, Self::Stage];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Voice => "voice",
+            Self::Stage => "stage",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceMemberInfo {
     pub user_id: UserId,
@@ -118,12 +129,42 @@ pub enum DiscordConnectionState {
     ShuttingDown,
 }
 
+impl DiscordConnectionState {
+    pub const ALL: &'static [Self] = &[
+        Self::Disconnected,
+        Self::Connecting,
+        Self::Connected,
+        Self::ShuttingDown,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Disconnected => "disconnected",
+            Self::Connecting => "connecting",
+            Self::Connected => "connected",
+            Self::ShuttingDown => "shutting_down",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PlaybackState {
     #[default]
     Idle,
     Loading,
     Playing,
+}
+
+impl PlaybackState {
+    pub const ALL: &'static [Self] = &[Self::Idle, Self::Loading, Self::Playing];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Loading => "loading",
+            Self::Playing => "playing",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
